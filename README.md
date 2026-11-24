@@ -146,7 +146,7 @@ one fails with `cannot update view`.
 | `ena_submissions` | table | ENA submission ledger for mitogenomes (drives `submitted, ...` statuses); mito GCA is written here |
 | `sample` | table | Sample metadata, ToLID, workflow, and embargo status; `ncbi_id` is written here |
 | `master_species` | table | NCBI taxon IDs (used only by `backfill_ncbi_taxon_id.py`) |
-| `ref_submission` / `ref_submission_haplotype` | table | Base tables behind `ref_genomes_assembly_uploads`; ref GCA is written to `ref_submission_haplotype.gca_accession`, keyed by `haplotype`. `ref_submission.embargo_status` is a snapshot `ENA-ref-genomes` step `09` copies from `sample` at submission time, so reporting reads `sample.embargo_status` and never this copy — OG1, OG3 and OG637 still carry a stale `Embargo` here while `sample` says `Release` |
+| `ref_submission` / `ref_submission_haplotype` | table | Base tables behind `ref_genomes_assembly_uploads`; ref GCA is written to `ref_submission_haplotype.gca_accession`, keyed by `haplotype`. `ref_submission.embargo_status` is a snapshot `ENA-ref-genomes` step `09` copies from `sample` at submission time, so reporting reads `sample.embargo_status` and never this copy. OG1, OG3 and OG637 held a stale `Embargo` here while `sample` said `Release`; refreshed from `sample` on 2026-11-24, and no mismatch remains |
 | `draft_genome` / `draft_submission` | table | Base tables behind `draft_genomes`; draft GCA is written to `draft_submission.assembly_accession`, with `draft_id` resolved from `draft_genome (og_id, seq_date)` |
 
 ---
