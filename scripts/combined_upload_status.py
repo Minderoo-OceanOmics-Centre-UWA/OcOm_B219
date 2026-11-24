@@ -7,7 +7,8 @@ bucket (see public_release.py).
 
 Usage:
     singularity run $SING/psycopg2:0.1.sif python combined_upload_status.py \
-        ~/postgresql_details/oceanomics.cfg [output.csv] [--listing listing.txt]
+        ~/postgresql_details/oceanomics.cfg [output.csv] \
+            [--listing listing.txt] [--compiled compiled_listing.txt]
 """
 import configparser, psycopg2, csv, sys
 from collections import Counter
@@ -15,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compiled_assemblies
 import public_release
 from queries import DRAFT_SQL, REF_SQL, MITO_SQL
 
@@ -62,13 +64,23 @@ def default_listing():
     return Path(__file__).resolve().parent.parent / 'reports' / 'public_release_listing.txt'
 
 
+def default_compiled():
+    return Path(__file__).resolve().parent.parent / 'reports' / 'compiled_assemblies_listing.txt'
+
+
+def take_option(args, flag, default):
+    if flag not in args:
+        return default
+    i = args.index(flag)
+    value = Path(args[i + 1])
+    del args[i:i + 2]
+    return value
+
+
 def main():
     args = [a for a in sys.argv[1:]]
-    listing_path = default_listing()
-    if '--listing' in args:
-        i = args.index('--listing')
-        listing_path = Path(args[i + 1])
-        del args[i:i + 2]
+    listing_path = take_option(args, '--listing', default_listing())
+    compiled_path = take_option(args, '--compiled', default_compiled())
 
     cfg = configparser.ConfigParser()
     cfg.read(args[0])
@@ -83,6 +95,17 @@ def main():
         'mito':  fetch_type(cur, MITO_SQL),
     }
     conn.close()
+
+    if compiled_path.exists():
+        names = compiled_assemblies.load(compiled_path)
+        relabelled = compiled_assemblies.apply_to_ref_rows(
+            list(per_type['ref'].values()), names)
+        print(f"Curated-assembly listing: {len(names)} FASTA(s) from {compiled_path} — "
+              f"{relabelled} ref OG(s) re-labelled '{compiled_assemblies.NEEDS_COMPILING}'")
+    else:
+        print(f"No curated-assembly listing at {compiled_path} — the compile gate is "
+              f"skipped, so 'ready to submit' may include uncompiled assemblies. "
+              f"Run scripts/compiled_assemblies.py to fetch one.")
 
     if listing_path.exists():
         entries = public_release.load(listing_path)

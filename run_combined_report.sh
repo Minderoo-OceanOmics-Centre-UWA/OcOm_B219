@@ -24,12 +24,16 @@ OUT_CSV="${ARGS[1]:-$REPORTS_DIR/og_status.csv}"
 ACTION_ITEMS_TXT="$(dirname "$OUT_CSV")/$(basename "$OUT_CSV" .csv)_action_items.txt"
 SUMMARY_PDF="$(dirname "$OUT_CSV")/$(basename "$OUT_CSV" .csv)_summary.pdf"
 LISTING="$REPORTS_DIR/public_release_listing.txt"
+COMPILED="$REPORTS_DIR/compiled_assemblies_listing.txt"
 # fpdf2 + pypdf are not in the Pawsey python module; override to use another interpreter.
 PDF_PYTHON="${PDF_PYTHON:-/software/projects/pawsey1348/olivianguyen/tools/ocom_pdf/bin/python}"
 
 if [ "$CHECK_ONLY" = false ]; then
     echo "=== Refreshing the open-data bucket listing -> $LISTING ==="
     python3 "$SRC_DIR/public_release.py" "$LISTING"
+    echo
+    echo "=== Refreshing the curated-assembly listing -> $COMPILED ==="
+    python3 "$SRC_DIR/compiled_assemblies.py" "$COMPILED"
     echo
 fi
 
@@ -45,16 +49,16 @@ singularity run "$SING/psycopg2:0.1.sif" python3 "$SRC_DIR/backfill_ncbi_taxon_i
 
 echo
 echo "=== Querying DB -> $OUT_CSV ==="
-singularity run "$SING/psycopg2:0.1.sif" python3 "$SRC_DIR/combined_upload_status.py" "$CONFIG" "$OUT_CSV" --listing "$LISTING"
+singularity run "$SING/psycopg2:0.1.sif" python3 "$SRC_DIR/combined_upload_status.py" "$CONFIG" "$OUT_CSV" --listing "$LISTING" --compiled "$COMPILED"
 
 echo
 echo "=== Building action items list -> $ACTION_ITEMS_TXT ==="
-singularity run "$SING/psycopg2:0.1.sif" python3 "$SRC_DIR/action_items_report.py" "$CONFIG" "$ACTION_ITEMS_TXT"
+singularity run "$SING/psycopg2:0.1.sif" python3 "$SRC_DIR/action_items_report.py" "$CONFIG" "$ACTION_ITEMS_TXT" --compiled "$COMPILED"
 
 if [ "$CHECK_ONLY" = true ]; then
     echo
     echo "Check-only run: GCA accessions and taxon IDs were backfilled, but no PDF was built"
-    echo "or archived, and the open-data listing was reused as-is."
+    echo "or archived, and both bucket listings were reused as-is."
     echo "Action items at $ACTION_ITEMS_TXT. Run without --check for the quarterly PDF."
 else
     echo

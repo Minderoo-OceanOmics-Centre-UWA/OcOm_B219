@@ -239,6 +239,7 @@ SELECT
     s.tol_id,
     s.ncbi_id,
     s.workflow,
+    sd.min_seq_date AS ref_seq_date,
     u.biosample,
     u.bioproject_umbrella,
     u.bioproject_hap1,
@@ -262,7 +263,12 @@ SELECT
      OR u.assembly_accession_hap2 IS NOT NULL
      OR NULLIF(u.gca_accession_hap1, '') IS NOT NULL
      OR NULLIF(u.gca_accession_hap2, '') IS NOT NULL) AS assembly_published,
-    COALESCE(u.embargo_status, s.embargo_status) AS embargo_status,
+    -- sample.embargo_status only. ref_submission.embargo_status (surfaced by the
+    -- ref_genomes_assembly_uploads view) is a snapshot ENA-ref-genomes step 09
+    -- copies from sample at submission time, so COALESCE'ing it first let a stale
+    -- snapshot outvote the live curation decision: OG1, OG3 and OG637 were
+    -- reported as embargoed while sample said Release.
+    s.embargo_status,
     CASE
         WHEN v.no_validation
           OR NOT COALESCE(v.has_validator, false)

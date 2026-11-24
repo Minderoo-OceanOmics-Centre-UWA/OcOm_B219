@@ -9,7 +9,7 @@ number held back by embargo is reported per section.
 
 Usage:
     singularity run $SING/psycopg2:0.1.sif python3 action_items_report.py \
-        ~/postgresql_details/oceanomics.cfg [output.txt]
+        ~/postgresql_details/oceanomics.cfg [output.txt] [--compiled compiled_listing.txt]
 
     Writes reports/og_status_action_items.txt, grouped by genome type then action.
 """
@@ -21,12 +21,14 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compiled_assemblies
 from queries import DRAFT_SQL, MITO_SQL, REF_SQL, TYPES, classify
 
 READY = 'ready to submit'
 
 ACTION_ORDER = [
     READY,
+    compiled_assemblies.NEEDS_COMPILING,
     'species name not validated',
     'validation not for this assembly',
     'hap1/hap2 seq_date inconsistent',
@@ -122,11 +124,20 @@ def print_summary(grouped):
 
 
 def main():
-    if len(sys.argv) < 2:
-        sys.exit('Usage: action_items_report.py <config> [output.txt]')
+    args = list(sys.argv[1:])
+    compiled_path = (Path(__file__).resolve().parent.parent
+                     / 'reports' / 'compiled_assemblies_listing.txt')
+    if '--compiled' in args:
+        i = args.index('--compiled')
+        compiled_path = Path(args[i + 1])
+        del args[i:i + 2]
+
+    if not args:
+        sys.exit('Usage: action_items_report.py <config> [output.txt] '
+                 '[--compiled compiled_listing.txt]')
 
     cfg = configparser.ConfigParser()
-    cfg.read(sys.argv[1])
+    cfg.read(args[0])
     p = cfg['postgres']
     conn = psycopg2.connect(dbname=p['dbname'], user=p['user'], password=p['password'],
                              host=p['host'], port=int(p['port']))
@@ -139,10 +150,21 @@ def main():
     }
     conn.close()
 
+    # The last gate: an OG that clears every database check still needs its
+    # curated FASTAs in the bucket before it can be submitted.
+    if compiled_path.exists():
+        names = compiled_assemblies.load(compiled_path)
+        relabelled = compiled_assemblies.apply_to_ref_rows(per_type_rows['ref'], names)
+        print(f"Curated-assembly listing: {len(names)} FASTA(s) from {compiled_path} — "
+              f"{relabelled} ref OG(s) need compiling")
+    else:
+        print(f"No curated-assembly listing at {compiled_path} — the compile gate is "
+              f"skipped, so '{READY}' may include uncompiled assemblies.")
+
     actions, embargoed = build_actions(per_type_rows)
     grouped = group_actions(actions)
 
-    out_path = (Path(sys.argv[2]) if len(sys.argv) > 2
+    out_path = (Path(args[1]) if len(args) > 1
                 else Path(__file__).resolve().parent.parent / 'reports' / 'og_status_action_items.txt')
     out_path.parent.mkdir(parents=True, exist_ok=True)
 

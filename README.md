@@ -71,6 +71,7 @@ singularity run $SING/psycopg2:0.1.sif python scripts/<script.py> \
 | `generate_summary_report.py` | The manager-facing PDF (reads the combined CSV, no DB access) |
 | `resolve_gca_accessions.py` | Fills public GCA accessions for all three types. `--dry-run` to preview. Kept self-contained so this repo runs without the pipelines checked out; its matching and write logic duplicates theirs, so **edit it together with** `ENA-ref-genomes/workflow/10_*`, `ENA-draft-genomes/workflow/07_*` and `ENA-mito-genomes/workflow/07_*` |
 | `public_release.py` | Refreshes and reads the open-data bucket listing |
+| `compiled_assemblies.py` | Refreshes and reads the curated-assembly listing from the private reference-genomes bucket, and applies the compile gate below. `python3 scripts/compiled_assemblies.py reports/compiled_assemblies_listing.txt` to refresh on its own — it needs `rclone`, which is not in the psycopg2 container |
 | `backfill_ncbi_taxon_id.py` | Fills `sample.ncbi_id` from `master_species`, matched on `validated_species_name` and only for OGs signed off by **both** validators — a one-person re-identification should not write a taxon id for a different species. Runs as the second step of `run_combined_report.sh` in both modes. `--dry-run` to preview |
 
 ---
@@ -89,14 +90,20 @@ for that OG (see the next section).
 | 4 | `flatfile not validated for ENA` | mitogenomes only — `ena_validation_latest.submission_ready` is false |
 | 5 | `missing taxon ID` | `sample.ncbi_id` is blank or not numeric |
 | 6 | `missing ToLID` | reference genomes only — `sample.tol_id` is blank or is not a ToLID. 3 rows hold a status note such as `Requested 11/06/2024`. Draft and mitogenome submissions do not need one |
-| — | `ready to submit` | nothing above matched |
+| 7 | `needs compiling` | reference genomes only — every database gate passes, but `<tolid>.hap1/hap2.cur.<date>.fasta.gz` is not in the reference-genomes bucket yet, so there is nothing to upload. Run `refgen-compile` for these OGs. Applied in Python from the listing, not in SQL (`rclone` is not available in the DB container), so without a listing this gate is skipped and the scripts say so |
+| — | `ready to submit` | nothing above matched: the metadata is ready **and** the curated assembly is compiled |
 
 Validation comes first because the rest is wasted effort on an OG whose species is not
 settled, and the two validator columns are both required: `mito_lca_validation` records
 that "submission needs both". Blank and malformed values share an action because they are
-the same job. The report is deliberately stricter than `ENA-ref-genomes` and
-`ENA-mito-genomes`, which do not check either validator; `ENA-draft-genomes` does, and
-already excludes any row carrying a data quality flag.
+the same job. `ENA-ref-genomes` and `ENA-draft-genomes` now enforce the same two-validator
+rule in their own step `00`, and `ENA-ref-genomes` additionally rejects a name that is not
+identified to species level; `ENA-mito-genomes` checks neither, because the name it submits
+comes from the assembly pipeline's `package_metadata.json` rather than from `lca_validation`.
+
+The compile gate is why this report and `refgen-compile` can now be read together: an OG
+listed as `needs compiling` here is one `refgen-compile` will pick up, and once its FASTAs
+land it becomes `ready to submit` for `ENA-ref-genomes`.
 
 `blocking_action` replaced the older `data_quality_flag`: every value that flag carried is
 now either one of the gates above or a duplicate of one, so the two have been merged.
@@ -139,7 +146,7 @@ one fails with `cannot update view`.
 | `ena_submissions` | table | ENA submission ledger for mitogenomes (drives `submitted, ...` statuses); mito GCA is written here |
 | `sample` | table | Sample metadata, ToLID, workflow, and embargo status; `ncbi_id` is written here |
 | `master_species` | table | NCBI taxon IDs (used only by `backfill_ncbi_taxon_id.py`) |
-| `ref_submission` / `ref_submission_haplotype` | table | Base tables behind `ref_genomes_assembly_uploads`; ref GCA is written to `ref_submission_haplotype.gca_accession`, keyed by `haplotype` |
+| `ref_submission` / `ref_submission_haplotype` | table | Base tables behind `ref_genomes_assembly_uploads`; ref GCA is written to `ref_submission_haplotype.gca_accession`, keyed by `haplotype`. `ref_submission.embargo_status` is a snapshot `ENA-ref-genomes` step `09` copies from `sample` at submission time, so reporting reads `sample.embargo_status` and never this copy — OG1, OG3 and OG637 still carry a stale `Embargo` here while `sample` says `Release` |
 | `draft_genome` / `draft_submission` | table | Base tables behind `draft_genomes`; draft GCA is written to `draft_submission.assembly_accession`, with `draft_id` resolved from `draft_genome (og_id, seq_date)` |
 
 ---
