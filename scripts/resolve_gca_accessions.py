@@ -2,7 +2,12 @@
 """Fill the public GCA_ accession ENA assigns once an assembly has been processed.
 
 ENA issues the GCA hours to days after accepting an ERZ, so the submission pipelines
-can only record the ERZ. This fills all three genome types in one pass:
+can only record the ERZ. The ERZ is the key: the authenticated Webin report API maps it
+straight to the GCA, where the public Portal can only be matched on BioSample or study -
+which misses every assembly whose ENA BioSample differs from the one we store. Portal
+matching is kept as a fallback for when WEBIN_USER / WEBIN_PASS are unset.
+
+This fills all three genome types in one pass:
 
     ref    ref_submission_haplotype.gca_accession (per haplotype)
     draft  draft_submission.assembly_accession
@@ -26,9 +31,12 @@ Usage:
 """
 
 import argparse
+import base64
 import configparser
 import csv
 import io
+import json
+import os
 import sys
 import time
 import urllib.parse
@@ -38,6 +46,8 @@ from pathlib import Path
 import psycopg2
 
 PORTAL = "https://www.ebi.ac.uk/ena/portal/api/search"
+WEBIN_REPORT = "https://www.ebi.ac.uk/ena/submit/report/analysis-process"
+REPORT_MAX = 20000
 DRAFT_STUDY = "PRJEB123829"
 CHUNK = 40
 RETRIES = 4
@@ -58,6 +68,55 @@ def load_db_config(config_file):
         'host':     config.get('postgres', 'host'),
         'port':     config.getint('postgres', 'port'),
     }
+
+
+_ERZ_GCA = None
+
+
+def erz_gca_map():
+    """ERZ -> versioned GCA, from the authenticated Webin report API.
+
+    This is the only place the two are linked. The Portal cannot be queried by analysis
+    accession, and an assembly's Portal record carries whichever BioSample ENA holds for
+    it, which for anything first registered at NCBI is a SAMEA alias we do not store - so
+    matching on BioSample silently misses those and reports them as unprocessed.
+
+    One call returns every analysis on the Webin account; cached for the run. Needs
+    WEBIN_USER / WEBIN_PASS, without which this degrades to the old Portal matching.
+    """
+    global _ERZ_GCA
+    if _ERZ_GCA is not None:
+        return _ERZ_GCA
+    user, pw = os.environ.get('WEBIN_USER'), os.environ.get('WEBIN_PASS')
+    if not (user and pw):
+        print("\u26a0\ufe0f  WEBIN_USER / WEBIN_PASS not set - matching on BioSample/study only, "
+              "which misses assemblies whose ENA BioSample differs from ours")
+        _ERZ_GCA = {}
+        return _ERZ_GCA
+    token = base64.b64encode(f"{user}:{pw}".encode()).decode()
+    req = urllib.request.Request(f"{WEBIN_REPORT}?max-results={REPORT_MAX}",
+                                 headers={'Authorization': f'Basic {token}'})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            reports = json.load(r)
+    except Exception as exc:
+        print(f"\u26a0\ufe0f  Webin report API unavailable ({exc}) - falling back to Portal matching")
+        _ERZ_GCA = {}
+        return _ERZ_GCA
+    _ERZ_GCA = {}
+    for item in reports:
+        rec = item.get('report') or {}
+        erz = (rec.get('id') or '').strip()
+        for part in (rec.get('acc') or '').split(','):
+            if erz and part.startswith('genome:'):
+                _ERZ_GCA[erz] = part.split(':', 1)[1].strip()
+    print(f"\U0001f517 Webin report API: {len(_ERZ_GCA)} ERZ with a GCA, of {len(reports)} analyses")
+    return _ERZ_GCA
+
+
+def same_gca(existing, gca_full):
+    """Versioned and unversioned forms of one accession are not a conflict."""
+    return existing.split('.')[0] == gca_full.split('.')[0]
 
 
 def portal_rows(params):
@@ -152,31 +211,36 @@ def resolve_ref(cur, conn, dry_run):
     for og_id, sample, bp1, bp2, erz1, erz2, gca1, gca2 in rows:
         for hap, bp, erz, gca in ((1, bp1, erz1, gca1), (2, bp2, erz2, gca2)):
             if erz and erz.startswith('ERZ'):
-                targets.append((og_id, hap, (sample or '').strip(), (bp or '').strip(), (gca or '').strip()))
+                targets.append((og_id, hap, erz.strip(), (sample or '').strip(),
+                                (bp or '').strip(), (gca or '').strip()))
 
-    studies = sorted({bp for _, _, _, bp, _ in targets if bp})
+    erz_gca = erz_gca_map()
+    todo = [t for t in targets if not erz_gca.get(t[2])]
+    studies = sorted({bp for _, _, _, _, bp, _ in todo if bp})
     by_study = fetch_assemblies('study_accession', studies) if studies else {}
-    fallback_samples = sorted({s for _, _, s, bp, _ in targets if not bp and s})
+    fallback_samples = sorted({s for _, _, _, s, bp, _ in todo if not bp and s})
     by_sample = fetch_assemblies('sample_accession', fallback_samples) if fallback_samples else {}
 
-    for og_id, hap, sample, study, existing in targets:
+    for og_id, hap, erz, sample, study, existing in targets:
         name = f"{og_id}.hap{hap}"
-        if study:
-            cands = by_study.get(study, [])
-        elif sample:
-            cands = [c for c in by_sample.get(sample, []) if f"_haplotype_{hap}_" in c['assembly_name']]
-        else:
-            rep.skipped.append(name)
-            continue
-        if not cands:
-            rep.pending.append(name)
-            continue
-        if len(cands) > 1:
-            rep.ambiguous.append((name, [c['accession'] for c in cands]))
-            continue
-        gca_full = full_accession(cands[0])
+        gca_full = erz_gca.get(erz)
+        if not gca_full:
+            if study:
+                cands = by_study.get(study, [])
+            elif sample:
+                cands = [c for c in by_sample.get(sample, []) if f"_haplotype_{hap}_" in c['assembly_name']]
+            else:
+                rep.skipped.append(name)
+                continue
+            if not cands:
+                rep.pending.append(name)
+                continue
+            if len(cands) > 1:
+                rep.ambiguous.append((name, [c['accession'] for c in cands]))
+                continue
+            gca_full = full_accession(cands[0])
         if existing:
-            if existing not in (cands[0]['accession'], gca_full):
+            if not same_gca(existing, gca_full):
                 rep.conflicts.append((name, existing, gca_full))
             continue
         write_blank_only(
@@ -191,16 +255,7 @@ def resolve_ref(cur, conn, dry_run):
 
 def resolve_draft(cur, conn, dry_run, study=DRAFT_STUDY):
     rep = Report('Draft genomes', 'OG')
-    assemblies = portal_rows({
-        'result': 'assembly',
-        'query': f'study_accession="{study}"',
-        'fields': FIELDS,
-        'format': 'tsv',
-        'limit': 0,
-    })
-    by_sample = {}
-    for a in assemblies:
-        by_sample.setdefault(a['sample_accession'], []).append(a)
+    erz_gca = erz_gca_map()
 
     cur.execute("""
         SELECT og_id, seq_date, biosample_accession, ena_analysis_accession, assembly_accession
@@ -209,22 +264,34 @@ def resolve_draft(cur, conn, dry_run, study=DRAFT_STUDY):
         ORDER BY og_id
     """)
     rows = cur.fetchall()
+    assemblies = portal_rows({
+        'result': 'assembly',
+        'query': f'study_accession="{study}"',
+        'fields': FIELDS,
+        'format': 'tsv',
+        'limit': 0,
+    }) if any(not erz_gca.get((r[3] or '').strip()) for r in rows) else []
+    by_sample = {}
+    for a in assemblies:
+        by_sample.setdefault(a['sample_accession'], []).append(a)
     print(f"🗄️  draft: {len(rows)} row(s) with an ERZ; ENA lists {len(assemblies)} assembl(ies) in {study}")
 
-    for og_id, seq_date, biosample, _erz, existing in rows:
-        cands = by_sample.get(biosample or '', [])
-        if len(cands) > 1:
-            named = [c for c in cands if f"_{og_id}_" in c['assembly_name']]
-            cands = named or cands
-        if not cands:
-            rep.pending.append(og_id)
-            continue
-        if len(cands) > 1:
-            rep.ambiguous.append((og_id, [c['accession'] for c in cands]))
-            continue
-        gca_full = full_accession(cands[0])
+    for og_id, seq_date, biosample, erz, existing in rows:
+        gca_full = erz_gca.get((erz or '').strip())
+        if not gca_full:
+            cands = by_sample.get(biosample or '', [])
+            if len(cands) > 1:
+                named = [c for c in cands if f"_{og_id}_" in c['assembly_name']]
+                cands = named or cands
+            if not cands:
+                rep.pending.append(og_id)
+                continue
+            if len(cands) > 1:
+                rep.ambiguous.append((og_id, [c['accession'] for c in cands]))
+                continue
+            gca_full = full_accession(cands[0])
         if existing and existing.strip():
-            if existing.strip() not in (cands[0]['accession'], gca_full):
+            if not same_gca(existing.strip(), gca_full):
                 rep.conflicts.append((og_id, existing, gca_full))
             continue
         write_blank_only(
@@ -252,7 +319,9 @@ def resolve_mito(cur, conn, dry_run, webin_mode='production'):
     """, (webin_mode,))
     rows = cur.fetchall()
 
-    studies = sorted({r[2] for r in rows if r[2]})
+    erz_gca = erz_gca_map()
+    todo = [r for r in rows if not erz_gca.get((r[4] or '').strip())]
+    studies = sorted({r[2] for r in todo if r[2]})
     by_study = fetch_assemblies('study_accession', studies) if studies else {}
     by_name = {}
     for cands in by_study.values():
@@ -260,21 +329,23 @@ def resolve_mito(cur, conn, dry_run, webin_mode='production'):
             by_name.setdefault(a['assembly_name'].strip(), []).append(a)
     print(f"🗄️  mito: {len(rows)} submission(s) with an ERZ across {len(studies)} stud(ies)")
 
-    for full_seqid, _og_id, _study, biosample, _erz, existing in rows:
-        cands = by_name.get(full_seqid, [])
-        if not cands:
-            rep.pending.append(full_seqid)
-            continue
-        if len(cands) > 1:
-            rep.ambiguous.append((full_seqid, [c['accession'] for c in cands]))
-            continue
-        hit = cands[0]
-        if biosample and hit['sample_accession'] and hit['sample_accession'] != biosample:
-            rep.conflicts.append((full_seqid, f"BioSample {biosample}", f"ENA {hit['sample_accession']}"))
-            continue
-        gca_full = full_accession(hit)
+    for full_seqid, _og_id, _study, biosample, erz, existing in rows:
+        gca_full = erz_gca.get((erz or '').strip())
+        if not gca_full:
+            cands = by_name.get(full_seqid, [])
+            if not cands:
+                rep.pending.append(full_seqid)
+                continue
+            if len(cands) > 1:
+                rep.ambiguous.append((full_seqid, [c['accession'] for c in cands]))
+                continue
+            hit = cands[0]
+            if biosample and hit['sample_accession'] and hit['sample_accession'] != biosample:
+                rep.conflicts.append((full_seqid, f"BioSample {biosample}", f"ENA {hit['sample_accession']}"))
+                continue
+            gca_full = full_accession(hit)
         if existing and existing.strip():
-            if existing.strip() not in (hit['accession'], gca_full):
+            if not same_gca(existing.strip(), gca_full):
                 rep.conflicts.append((full_seqid, existing, gca_full))
             continue
         write_blank_only(
