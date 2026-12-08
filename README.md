@@ -28,11 +28,9 @@ Both write to `reports/`:
 - `og_status.csv` — full per-OG data. An intermediate rather than a deliverable: `generate_summary_report.py` reads it to build the PDF.
 - `og_status_action_items.txt` — a to-do list grouped by genome type then action, with the OGs needing each action listed underneath. Every assembled, unsubmitted OG appears **exactly once per genome type**, so each action is a work queue and the category counts sum to the section total. Each section also reports how many OGs are held back by embargo rather than by anything you can act on.
 
-`--check` is safe to re-run as often as you like: it never touches `reports/archive/` and reuses the cached bucket listing rather than re-fetching it. It is **not** read-only — like the full run, it first backfills any newly-issued GCA accessions (`resolve_gca_accessions.py`) and any missing NCBI taxon IDs (`backfill_ncbi_taxon_id.py`), so the report never reports an assembly as unpublished when ENA has already published it, nor an OG as missing a taxon ID that `master_species` can supply. Both writes are blank-only: they only fill a missing value and never overwrite or clear one, so a differing value is reported as a conflict instead.
+`--check` is safe to re-run as often as you like: it never touches `reports/archive/`. Like the full run, it refreshes both bucket listings first, because neither listing is in the database and a stale copy silently mislabels anything compiled or published since it was taken. It is **not** read-only — it also backfills any newly-issued GCA accessions (`resolve_gca_accessions.py`) and any missing NCBI taxon IDs (`backfill_ncbi_taxon_id.py`), so the report never reports an assembly as unpublished when ENA has already published it, nor an OG as missing a taxon ID that `master_species` can supply. Both writes are blank-only: they only fill a missing value and never overwrite or clear one, so a differing value is reported as a conflict instead.
 
-The run without `--check` is the single official quarterly run. It additionally:
-1. refreshes the open-data bucket listing,
-2. builds `og_status_summary.pdf` and archives a dated copy.
+The run without `--check` is the single official quarterly run. It additionally builds `og_status_summary.pdf` and archives a dated copy.
 
 ---
 

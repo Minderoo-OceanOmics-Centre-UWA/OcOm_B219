@@ -28,14 +28,14 @@ COMPILED="$REPORTS_DIR/compiled_assemblies_listing.txt"
 # fpdf2 + pypdf are not in the Pawsey python module; override to use another interpreter.
 PDF_PYTHON="${PDF_PYTHON:-/software/projects/pawsey1348/olivianguyen/tools/ocom_pdf/bin/python}"
 
-if [ "$CHECK_ONLY" = false ]; then
-    echo "=== Refreshing the open-data bucket listing -> $LISTING ==="
-    python3 "$SRC_DIR/public_release.py" "$LISTING"
-    echo
-    echo "=== Refreshing the curated-assembly listing -> $COMPILED ==="
-    python3 "$SRC_DIR/compiled_assemblies.py" "$COMPILED"
-    echo
-fi
+# Refreshed in either mode: neither listing is in the database, so a stale copy
+# silently mislabels anything compiled or published since it was taken.
+echo "=== Refreshing the open-data bucket listing -> $LISTING ==="
+python3 "$SRC_DIR/public_release.py" "$LISTING"
+echo
+echo "=== Refreshing the curated-assembly listing -> $COMPILED ==="
+python3 "$SRC_DIR/compiled_assemblies.py" "$COMPILED"
+echo
 
 # Both of these run in either mode: the report is only as current as the accessions and
 # taxon ids it reads, and both writes are blank-only, so there is nothing to hold back
@@ -57,8 +57,8 @@ singularity run "$SING/psycopg2:0.1.sif" python3 "$SRC_DIR/action_items_report.p
 
 if [ "$CHECK_ONLY" = true ]; then
     echo
-    echo "Check-only run: GCA accessions and taxon IDs were backfilled, but no PDF was built"
-    echo "or archived, and both bucket listings were reused as-is."
+    echo "Check-only run: listings were refreshed and GCA accessions and taxon IDs were"
+    echo "backfilled, but no PDF was built or archived."
     echo "Action items at $ACTION_ITEMS_TXT. Run without --check for the quarterly PDF."
 else
     echo
